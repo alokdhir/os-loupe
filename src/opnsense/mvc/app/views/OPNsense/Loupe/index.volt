@@ -30,8 +30,8 @@ POSSIBILITY OF SUCH DAMAGE.
 <script src="{{ cache_safe('/ui/js/chartjs-plugin-colorschemes.min.js') }}"></script>
 <script src="{{ cache_safe('/ui/js/chartjs-plugin-zoom.min.js') }}"></script>
 <style>
-    /* spread() makes the columns fill the grid exactly; Tabulator's min-width: 100% on this layout's table counts
-       the vertical scrollbar in Safari, leaving the table that much wider than the grid (a needless sideways scroll) */
+    /* fitGrid (see the script) makes the columns fill the grid exactly; Tabulator's min-width: 100% on this layout's
+       table counts the vertical scrollbar in Safari, leaving the table that much wider than the grid */
     .tabulator[tabulator-layout=fitDataFill] .tabulator-tableholder .tabulator-table { min-width: 0; }
     /* the AI Rule Generator's confidence pills: small, beside their label */
     .loupe-pill { font-size: 75%; font-weight: 600; padding: 1px 6px; border-radius: 8px; vertical-align: 1px; }
@@ -222,8 +222,7 @@ POSSIBILITY OF SUCH DAMAGE.
                 $('#' + id).bootgrid('reload');
                 return;
             }
-            const yields = $('#' + id + ' th[data-yield]').map((i, th) => $(th).attr('data-column-id')).get();
-            grids[id] = $('#' + id).UIBootgrid({
+            grids[id] = fitGrid(id, (fit) => $('#' + id).UIBootgrid({
                 search: endpoint,
                 options: {
                     selection: false,
@@ -236,58 +235,63 @@ POSSIBILITY OF SUCH DAMAGE.
                     },
                     formatters: formatters
                 },
-                /* columns as wide as their content (core's default gives every column an equal share), measured again
-                   on every load; spread() shares out the rest. None starts wider than 300 px: longer text wraps
-                   (core's responsive cells wrap), as in a plain table */
-                tabulatorOptions: Object.assign({layout: 'fitDataFill', layoutColumnsOnNewData: true,
-                    columnDefaults: {maxInitialWidth: 300}}, tabulatorOptions || {})
-            });
+                tabulatorOptions: fit
+            }), tabulatorOptions);
+        }
+
+        /* ---- fitGrid: grid columns sized as a plain HTML table sizes them. The same in os-eero and os-loupe: keep
+           the two copies identical. Core's grids give every column an equal share (Tabulator's fitColumns); here
+           each column is as wide as its content (re-measured on every load, none wider than 300 px to start: longer
+           text wraps or is cut off), the width left over is shared out in proportion to content, and when the
+           content is wider than the grid, columns whose <th> has data-yield (less important ones) give way first,
+           down to 100 px each, before it scrolls sideways.
+           make(tabulatorOptions) builds the grid (UIBootgrid); options, as a tree grid's, merge over ours. ---- */
+        function fitGrid(id, make, options) {
+            const yields = $('#' + id + ' th[data-yield]').map((i, th) => $(th).attr('data-column-id')).get();
+            const grid = make(Object.assign({layout: 'fitDataFill', layoutColumnsOnNewData: true,
+                columnDefaults: {maxInitialWidth: 300}}, options || {}));
             const table = $('#' + id).data('UIBootgrid').getTable();
-            /* again whenever the grid's own width changes: the window, a tab shown, or a vertical scrollbar
-               coming or going (that happens after the render, and would leave it 15 px too wide) */
+            /* again whenever the grid's own width changes: the window, a tab shown, or a vertical scrollbar coming
+               or going (that happens after the render) */
             let watching = false;
             table.on('renderComplete', () => {
-                spread(table, yields);
+                fitSpread(table, yields);
                 const holder = table.element.querySelector('.tabulator-tableholder');
                 if (!watching && holder) {
-                    new ResizeObserver(() => spread(table, yields)).observe(holder);
+                    new ResizeObserver(() => fitSpread(table, yields)).observe(holder);
                     watching = true;
                 }
             });
+            return grid;
         }
-
-        /* the width left over after the columns fit their content is shared out in proportion to each column's
-           content width, as a plain HTML table does, instead of left empty; shrinks back (never below the content)
-           when the window narrows. When the content is wider than the grid, the columns marked data-yield (less
-           important ones, as Vendor) give way first, down to 100 px each (cut off with …), before it scrolls */
-        function spread(table, yields = []) {
+        function fitSpread(table, yields) {
             const holder = table.element.querySelector('.tabulator-tableholder');
             const cols = table.getColumns().filter(c => c.isVisible());
             if (!holder || !holder.clientWidth || !cols.length) return;                  /* hidden: done when shown */
-            cols.forEach(c => { if (c.getWidth() !== c.loupeGrown) c.loupeBase = c.getWidth(); });   /* laid out afresh */
-            const base = cols.reduce((sum, c) => sum + c.loupeBase, 0);
+            cols.forEach(c => { if (c.getWidth() !== c.fitSet) c.fitBase = c.getWidth(); });   /* laid out afresh */
+            const base = cols.reduce((sum, c) => sum + c.fitBase, 0);
             if (base <= 0) return;
-            /* the table comes out a little wider than its columns (1 px in Safari: a border or rounding); measured, so
-               the columns leave that much room and nothing scrolls sideways */
+            /* the table comes out a little wider than its columns (1 px in Safari: a border or rounding); measured,
+               so the columns leave that much room and nothing scrolls sideways */
             const tbl = holder.querySelector('.tabulator-table');
             const extra = tbl ? Math.max(0, tbl.offsetWidth - cols.reduce((sum, c) => sum + c.getWidth(), 0)) : 0;
-            const room = holder.clientWidth - extra;
-            const spare = room - base;
+            const spare = holder.clientWidth - extra - base;
             let wants;
             if (spare >= 0) {
-                wants = cols.map(c => c.loupeBase + Math.floor(spare * c.loupeBase / base));
+                wants = cols.map(c => c.fitBase + Math.floor(spare * c.fitBase / base));
                 wants[0] += base + spare - wants.reduce((sum, w) => sum + w, 0);   /* rounding leftovers: the first column */
             } else {
-                const give = cols.map(c => yields.includes(c.getField()) ? Math.max(0, c.loupeBase - 100) : 0);
-                const giveAll = give.reduce((sum, r) => sum + r, 0);
+                const give = cols.map(c => yields.includes(c.getField()) ? Math.max(0, c.fitBase - 100) : 0);
+                const giveAll = give.reduce((sum, g) => sum + g, 0);
                 const take = Math.min(-spare, giveAll);
-                wants = cols.map((c, i) => c.loupeBase - (giveAll ? Math.ceil(take * give[i] / giveAll) : 0));
+                wants = cols.map((c, i) => c.fitBase - (giveAll ? Math.ceil(take * give[i] / giveAll) : 0));
             }
             cols.forEach((c, i) => {
                 if (Math.abs(wants[i] - c.getWidth()) > 1) c.setWidth(wants[i]);
-                c.loupeGrown = c.getWidth();        /* what it is now, so a 1 px miss isn't taken for a fresh layout */
+                c.fitSet = c.getWidth();            /* what it is now, so a 1 px miss isn't taken for a fresh layout */
             });
         }
+        /* ---- end fitGrid ---- */
 
         /* a device's traffic: each service, with its sites when opened (core's tree, as Unbound's overrides) */
         const TREE = {dataTree: true, dataTreeElementColumn: 'label',
