@@ -30,6 +30,9 @@ POSSIBILITY OF SUCH DAMAGE.
 <script src="{{ cache_safe('/ui/js/chartjs-plugin-colorschemes.min.js') }}"></script>
 <script src="{{ cache_safe('/ui/js/chartjs-plugin-zoom.min.js') }}"></script>
 <style>
+    /* spread() makes the columns fill the grid exactly; Tabulator's min-width: 100% on this layout's table counts
+       the vertical scrollbar in Safari, leaving the table that much wider than the grid (a needless sideways scroll) */
+    .tabulator[tabulator-layout=fitDataFill] .tabulator-tableholder .tabulator-table { min-width: 0; }
     /* the AI Rule Generator's confidence pills: small, beside their label */
     .loupe-pill { font-size: 75%; font-weight: 600; padding: 1px 6px; border-radius: 8px; vertical-align: 1px; }
     .loupe-edit { color: #999; cursor: pointer; visibility: hidden; padding-left: 8px; }
@@ -154,7 +157,7 @@ POSSIBILITY OF SUCH DAMAGE.
                     + (type && model ? ' <span class="text-muted">' + esc(model) + '</span>' : '') + editButton(row);
             },
             vendor: function (column, row) {
-                const title = ' title="' + esc([row.mac, row.vendor_note].filter(Boolean).join(' · ')) + '"';
+                const title = ' title="' + esc([row.vendor, row.mac, row.vendor_note].filter(Boolean).join(' · ')) + '"';     /* in full when cut off */
                 if (!row.vendor_note) return row.vendor ? '<span' + title + '>' + esc(row.vendor) + '</span>' : '';
                 return '<span class="text-muted"' + title + '>' + esc(row.vendor || row.vendor_note) + '</span>';
             },
@@ -219,6 +222,7 @@ POSSIBILITY OF SUCH DAMAGE.
                 $('#' + id).bootgrid('reload');
                 return;
             }
+            const yields = $('#' + id + ' th[data-yield]').map((i, th) => $(th).attr('data-column-id')).get();
             grids[id] = $('#' + id).UIBootgrid({
                 search: endpoint,
                 options: {
@@ -232,7 +236,56 @@ POSSIBILITY OF SUCH DAMAGE.
                     },
                     formatters: formatters
                 },
-                tabulatorOptions: tabulatorOptions || {}
+                /* columns as wide as their content (core's default gives every column an equal share), measured again
+                   on every load; spread() shares out the rest. None starts wider than 300 px: longer text wraps
+                   (core's responsive cells wrap), as in a plain table */
+                tabulatorOptions: Object.assign({layout: 'fitDataFill', layoutColumnsOnNewData: true,
+                    columnDefaults: {maxInitialWidth: 300}}, tabulatorOptions || {})
+            });
+            const table = $('#' + id).data('UIBootgrid').getTable();
+            /* again whenever the grid's own width changes: the window, a tab shown, or a vertical scrollbar
+               coming or going (that happens after the render, and would leave it 15 px too wide) */
+            let watching = false;
+            table.on('renderComplete', () => {
+                spread(table, yields);
+                const holder = table.element.querySelector('.tabulator-tableholder');
+                if (!watching && holder) {
+                    new ResizeObserver(() => spread(table, yields)).observe(holder);
+                    watching = true;
+                }
+            });
+        }
+
+        /* the width left over after the columns fit their content is shared out in proportion to each column's
+           content width, as a plain HTML table does, instead of left empty; shrinks back (never below the content)
+           when the window narrows. When the content is wider than the grid, the columns marked data-yield (less
+           important ones, as Vendor) give way first, down to 100 px each (cut off with …), before it scrolls */
+        function spread(table, yields = []) {
+            const holder = table.element.querySelector('.tabulator-tableholder');
+            const cols = table.getColumns().filter(c => c.isVisible());
+            if (!holder || !holder.clientWidth || !cols.length) return;                  /* hidden: done when shown */
+            cols.forEach(c => { if (c.getWidth() !== c.loupeGrown) c.loupeBase = c.getWidth(); });   /* laid out afresh */
+            const base = cols.reduce((sum, c) => sum + c.loupeBase, 0);
+            if (base <= 0) return;
+            /* the table comes out a little wider than its columns (1 px in Safari: a border or rounding); measured, so
+               the columns leave that much room and nothing scrolls sideways */
+            const tbl = holder.querySelector('.tabulator-table');
+            const extra = tbl ? Math.max(0, tbl.offsetWidth - cols.reduce((sum, c) => sum + c.getWidth(), 0)) : 0;
+            const room = holder.clientWidth - extra;
+            const spare = room - base;
+            let wants;
+            if (spare >= 0) {
+                wants = cols.map(c => c.loupeBase + Math.floor(spare * c.loupeBase / base));
+                wants[0] += base + spare - wants.reduce((sum, w) => sum + w, 0);   /* rounding leftovers: the first column */
+            } else {
+                const give = cols.map(c => yields.includes(c.getField()) ? Math.max(0, c.loupeBase - 100) : 0);
+                const giveAll = give.reduce((sum, r) => sum + r, 0);
+                const take = Math.min(-spare, giveAll);
+                wants = cols.map((c, i) => c.loupeBase - (giveAll ? Math.ceil(take * give[i] / giveAll) : 0));
+            }
+            cols.forEach((c, i) => {
+                if (Math.abs(wants[i] - c.getWidth()) > 1) c.setWidth(wants[i]);
+                c.loupeGrown = c.getWidth();        /* what it is now, so a 1 px miss isn't taken for a fresh layout */
             });
         }
 
@@ -1318,15 +1371,15 @@ POSSIBILITY OF SUCH DAMAGE.
                     <th data-column-id="id" data-identifier="true" data-visible="false">{{ lang._('ID') }}</th>
                     <th data-column-id="name" data-formatter="device">{{ lang._('Device') }}</th>
                     <th data-column-id="type" data-formatter="devtype">{{ lang._('Type') }}</th>
-                    <th data-column-id="ip" data-width="10em" data-formatter="copy">{{ lang._('Address') }}</th>
+                    <th data-column-id="ip" data-formatter="copy">{{ lang._('Address') }}</th>
                     <th data-column-id="networks" data-formatter="networks" data-sortable="false" data-visible="false">{{ lang._('Network') }}</th>
-                    <th data-column-id="vendor" data-formatter="vendor">{{ lang._('Vendor') }}</th>
+                    <th data-column-id="vendor" data-formatter="vendor" data-yield>{{ lang._('Vendor') }}</th>
                     <th data-column-id="mac" data-visible="false" data-formatter="copy">{{ lang._('MAC address') }}</th>
-                    <th data-column-id="down" data-formatter="bytes" data-width="8em">{{ lang._('Down') }}</th>
-                    <th data-column-id="up" data-formatter="bytes" data-width="8em">{{ lang._('Up') }}</th>
-                    <th data-column-id="conns" data-visible="false" data-width="6em">{{ lang._('Conns') }}</th>
+                    <th data-column-id="down" data-formatter="bytes">{{ lang._('Down') }}</th>
+                    <th data-column-id="up" data-formatter="bytes">{{ lang._('Up') }}</th>
+                    <th data-column-id="conns" data-visible="false">{{ lang._('Conns') }}</th>
                     <th data-column-id="top" data-formatter="services" data-sortable="false">{{ lang._('Top services') }}</th>
-                    <th data-column-id="last" data-formatter="ago" data-width="9em">{{ lang._('Last seen') }}</th>
+                    <th data-column-id="last" data-formatter="ago">{{ lang._('Last seen') }}</th>
                 </tr>
                 </thead>
                 <tbody></tbody>
@@ -1344,12 +1397,12 @@ POSSIBILITY OF SUCH DAMAGE.
                     <th data-column-id="id" data-identifier="true" data-visible="false">{{ lang._('ID') }}</th>
                     <th data-column-id="label" data-formatter="devtraffic">{{ lang._('Service / Site') }}</th>
                     <th data-column-id="networks" data-formatter="networks" data-sortable="false" data-visible="false">{{ lang._('Network') }}</th>
-                    <th data-column-id="pct" data-formatter="pct" data-width="10em">{{ lang._('% of total') }}</th>
-                    <th data-column-id="down" data-formatter="bytes" data-width="8em">{{ lang._('Down') }}</th>
-                    <th data-column-id="up" data-formatter="bytes" data-width="8em">{{ lang._('Up') }}</th>
-                    <th data-column-id="conns" data-width="6em">{{ lang._('Conns') }}</th>
-                    <th data-column-id="first" data-formatter="datetime" data-width="11em">{{ lang._('First seen') }}</th>
-                    <th data-column-id="last" data-formatter="ago" data-width="9em">{{ lang._('Last seen') }}</th>
+                    <th data-column-id="pct" data-formatter="pct">{{ lang._('% of total') }}</th>
+                    <th data-column-id="down" data-formatter="bytes">{{ lang._('Down') }}</th>
+                    <th data-column-id="up" data-formatter="bytes">{{ lang._('Up') }}</th>
+                    <th data-column-id="conns">{{ lang._('Conns') }}</th>
+                    <th data-column-id="first" data-formatter="datetime">{{ lang._('First seen') }}</th>
+                    <th data-column-id="last" data-formatter="ago">{{ lang._('Last seen') }}</th>
                 </tr></thead>
                 <tbody></tbody>
             </table>
@@ -1372,12 +1425,12 @@ POSSIBILITY OF SUCH DAMAGE.
         <div id="loupe-overview" style="display: none">
             <table id="grid-house" class="table table-condensed table-hover table-striped table-responsive">
                 <thead><tr>
-                    <th data-column-id="service" data-identifier="true" data-formatter="housesvc" data-width="16em">{{ lang._('Service') }}</th>
+                    <th data-column-id="service" data-identifier="true" data-formatter="housesvc">{{ lang._('Service') }}</th>
                     <th data-column-id="devices" data-formatter="housedevices">{{ lang._('Devices') }}</th>
-                    <th data-column-id="down" data-formatter="bytes" data-width="8em">{{ lang._('Down') }}</th>
-                    <th data-column-id="up" data-formatter="bytes" data-width="8em">{{ lang._('Up') }}</th>
-                    <th data-column-id="conns" data-visible="false" data-width="6em">{{ lang._('Conns') }}</th>
-                    <th data-column-id="last" data-formatter="ago" data-width="9em">{{ lang._('Last seen') }}</th>
+                    <th data-column-id="down" data-formatter="bytes">{{ lang._('Down') }}</th>
+                    <th data-column-id="up" data-formatter="bytes">{{ lang._('Up') }}</th>
+                    <th data-column-id="conns" data-visible="false">{{ lang._('Conns') }}</th>
+                    <th data-column-id="last" data-formatter="ago">{{ lang._('Last seen') }}</th>
                 </tr></thead>
                 <tbody></tbody>
             </table>
@@ -1393,13 +1446,13 @@ POSSIBILITY OF SUCH DAMAGE.
                 <thead><tr>
                     <th data-column-id="id" data-identifier="true" data-visible="false">{{ lang._('ID') }}</th>
                     <th data-column-id="device" data-formatter="servicedevice">{{ lang._('Device / Site') }}</th>
-                    <th data-column-id="ip" data-width="10em" data-formatter="copy">{{ lang._('Address') }}</th>
-                    <th data-column-id="pct" data-formatter="pct" data-width="10em">{{ lang._('% of total') }}</th>
-                    <th data-column-id="down" data-formatter="bytes" data-width="8em">{{ lang._('Down') }}</th>
-                    <th data-column-id="up" data-formatter="bytes" data-width="8em">{{ lang._('Up') }}</th>
-                    <th data-column-id="conns" data-width="6em">{{ lang._('Conns') }}</th>
-                    <th data-column-id="first" data-formatter="datetime" data-width="11em">{{ lang._('First seen') }}</th>
-                    <th data-column-id="last" data-formatter="ago" data-width="9em">{{ lang._('Last seen') }}</th>
+                    <th data-column-id="ip" data-formatter="copy">{{ lang._('Address') }}</th>
+                    <th data-column-id="pct" data-formatter="pct">{{ lang._('% of total') }}</th>
+                    <th data-column-id="down" data-formatter="bytes">{{ lang._('Down') }}</th>
+                    <th data-column-id="up" data-formatter="bytes">{{ lang._('Up') }}</th>
+                    <th data-column-id="conns">{{ lang._('Conns') }}</th>
+                    <th data-column-id="first" data-formatter="datetime">{{ lang._('First seen') }}</th>
+                    <th data-column-id="last" data-formatter="ago">{{ lang._('Last seen') }}</th>
                 </tr></thead>
                 <tbody></tbody>
             </table>
@@ -1497,7 +1550,7 @@ POSSIBILITY OF SUCH DAMAGE.
             <div data-source-pane="builtin" style="display: none">
                 <table id="grid-builtin-rules" class="table table-condensed table-hover table-striped table-responsive">
                     <thead><tr>
-                        <th data-column-id="order" data-identifier="true" data-type="numeric" data-width="5em">#</th>
+                        <th data-column-id="order" data-identifier="true" data-type="numeric">#</th>
                         <th data-column-id="match">{{ lang._('Matches') }}</th>
                         <th data-column-id="type" data-formatter="ruletype">{{ lang._('Type') }}</th>
                         <th data-column-id="note" data-visible="false">{{ lang._('Note') }}</th>
