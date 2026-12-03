@@ -43,6 +43,7 @@ RANGES = [tuple(x) for x in _data["ranges"]]                        # address ra
 PORTS = {(proto, port): name for proto, port, name in _data["ports"]}   # (proto, remote port) -> service, last resort
 VPN_PROVIDERS = _data["vpn_providers"]                              # domains a VPN app uses -> provider
 HOSTING = set(_data["hosting"])                                     # names that only say whose servers these are
+BRAND_TLDS = {"com", "net", "org", "io", "tv", "co", "app", "dev", "ai"}   # x.com in the map makes "x" a brand word
 
 
 def as_network(text):
@@ -130,6 +131,12 @@ class ServiceMap:
                 self.prefixed.setdefault(rest, []).append((label, s))
         for v in self.prefixed.values():
             v.sort(key=lambda x: -len(x[0]))                          # longest prefix first
+        brands = {}                                                   # reddit -> Reddit, from reddit.com
+        for pattern, s in self.suffixes.items():
+            label, dot, tld = pattern.partition(".")
+            if s not in HOSTING and tld in BRAND_TLDS and len(label) >= 3 and "*" not in label:
+                brands.setdefault(label, set()).add(s)
+        self.brands = {w: next(iter(v)) for w, v in brands.items() if len(v) == 1}
         self._cache = {}
 
     def by_my_address(self, addr):
@@ -150,10 +157,27 @@ class ServiceMap:
                 if not s and self.prefixed:
                     s = next((s for p, s in self.prefixed.get(".".join(parts[i + 1:]), ()) if parts[i].startswith(p)), None)
                 if s:
-                    hit = s
+                    hit = s if s not in HOSTING else self._customer(parts[:i]) or s
                     break
             self._cache[name] = hit
         return hit or None
+
+    def _customer(self, head):
+        """The service a hosting company's name is for, from the labels ahead of the company's domain: a host name
+        in them (reddit.com.cdn.cloudflare.net), else a brand word (reddit.map.fastly.net, apple-relay.fastly-edge.com,
+        img-prod-microsoft-com.akamaized.net) when the words name one service. A brand word is a whole label, the
+        first word of one, or one followed by -com: not every word, as lura-live is not live.com."""
+        for k in range(len(head), 1, -1):
+            s = self.by_name(".".join(head[:k]))
+            if s and s not in HOSTING:
+                return s
+        found = set()
+        for label in head:
+            words = label.split("-")
+            for w in [label, words[0]] + [w for w, nxt in zip(words, words[1:]) if nxt in BRAND_TLDS]:
+                if w in self.brands:
+                    found.add(self.brands[w])
+        return found.pop() if len(found) == 1 else None
 
     def by_address(self, addr):
         return self.ranges.get(addr)

@@ -38,7 +38,7 @@ import time
 
 from .services import DATA_JSON, HOSTING
 
-SUMMARY_VERSION = 6     # raise when the naming or what the summaries hold changes, so loupd builds them again
+SUMMARY_VERSION = 7     # raise when the naming or what the summaries hold changes, so loupd builds them again
 HOURLY_DAYS = 3         # days kept in the hourly summary (report periods up to 48 hours)
 CARRY_DAYS = 7          # nameless traffic takes the service the device's traffic to the same server had this many days back
 SETTLE = 120            # seconds until loupd has written a minute's traffic (it writes once a minute)
@@ -98,15 +98,22 @@ def carried(db, day, pairs):
     return {k: next(iter(v)) for k, (_d, v) in found.items() if len(v) == 1}
 
 
+def _borrows(name, s):
+    """Whether traffic named `name`, of service `s` on its own, takes the service of other traffic to its server:
+    when it has no name and no service, or its service only says whose servers these are."""
+    return s in HOSTING or not (s or name)
+
+
 class Labels:
     """Service names from a set of evidence, with VPN tunnels told apart.
 
     A device that looked up a VPN provider's domain gets "VPN (NordVPN)" instead of "VPN (WireGuard)", and other
     nameless traffic to a server it uses as a VPN (e.g. a TCP fallback) is counted as that VPN too.
 
-    Traffic with no service, or one that only names the hosting company (Fastly CDN), takes the service of the
-    other traffic between the same device and server, if that is exactly one service: a stream from a video
-    vendor's domain on the servers the NFL app's own names used is NFL. `inferred()` tells such rows apart.
+    Traffic with no name, or one whose service only names the hosting company (x.fastly.net), takes the service of
+    the other traffic between the same device and server, if that is exactly one service: a nameless stream to the
+    servers the NFL app's own names used is NFL. A site name that matches no service keeps its name (softonic.com on
+    the Fastly address a weather site also used is not that weather site). `inferred()` tells borrowed rows apart.
     When the day has no named traffic between them, the most recent of the CARRY_DAYS days before that had some
     decides (a connection opened, and named, on an earlier day; or one whose name loupd lost).
 
@@ -213,7 +220,7 @@ class Labels:
         hit = self._named.get(k)
         if hit is None:
             s = self._own(ip, name, server, port, proto, mac)
-            inferred = (not s or s in HOSTING) and (ip, server) in self.shared
+            inferred = _borrows(name, s) and (ip, server) in self.shared
             hit = self._named[k] = (self.shared[(ip, server)] if inferred else s, inferred)
         return hit
 
@@ -230,14 +237,14 @@ class Labels:
 
     def service(self, ip, name, server, port, proto, mac=""):
         s = self._own(ip, name, server, port, proto, mac)
-        if not s or s in HOSTING:
+        if _borrows(name, s):
             return self.shared.get((ip, server)) or s
         return s
 
     def inferred(self, ip, name, server, port, proto, mac=""):
         """True when service() named this traffic from other traffic on the same server."""
         s = self._own(ip, name, server, port, proto, mac)
-        return (not s or s in HOSTING) and (ip, server) in self.shared
+        return _borrows(name, s) and (ip, server) in self.shared
 
 
 class Namer:

@@ -122,6 +122,24 @@ class TestAddressTable(unittest.TestCase):
         self.assertFalse(services.AddressTable([]))
 
 
+class TestHostingCustomer(unittest.TestCase):
+    def test_names_the_customer(self):
+        svc = services.ServiceMap()
+        for name, want in (("gql.reddit.com.cdn.cloudflare.net", "Reddit"),        # a host name inside
+                           ("dualstack.reddit.map.fastly.net", "Reddit"),          # a whole label
+                           ("apple-relay.fastly-edge.com", "Apple"),               # the first word of one
+                           ("img-prod-microsoft-com.akamaized.net", "Microsoft"),  # word-com
+                           ("o300801-mp-lura-live.akamaized.net", "Akamai CDN"),   # live.com, but not its first word
+                           ("ec2.me-central-1.amazonaws.com", "AWS"),              # me.com: too short a word
+                           ("apple.netflix.map.fastly.net", "Fastly CDN"),         # two services: neither
+                           ("x.map.fastly.net", "Fastly CDN")):
+            self.assertEqual(svc.by_name(name), want, name)
+
+    def test_users_domains_are_brands(self):
+        svc = services.ServiceMap([{"kind": "domain", "pattern": "example.com", "name": "Example"}])
+        self.assertEqual(svc.by_name("example.map.fastly.net"), "Example")
+
+
 class TestSharedServer(unittest.TestCase):
     def test_borrows_one_service(self):
         import query
@@ -143,9 +161,12 @@ class TestSharedServer(unittest.TestCase):
             db = sqlite3.connect(path)
             try:
                 lab = report.Labels(db, services.ServiceMap(), "flows_5m", b)
-                for name, proto in (("video.example.net", "tcp"), ("", "udp"), ("x.fastly.net", "tcp")):
+                for name, proto in (("", "udp"), ("x.fastly.net", "tcp")):
                     self.assertEqual(lab.service("10.9.1.40", name, "203.0.113.10", 443, proto), "NFL")
                     self.assertTrue(lab.inferred("10.9.1.40", name, "203.0.113.10", 443, proto))
+                # a site name of its own keeps it, on a server other services share
+                self.assertEqual(lab.service("10.9.1.40", "video.example.net", "203.0.113.10", 443, "tcp"), None)
+                self.assertFalse(lab.inferred("10.9.1.40", "video.example.net", "203.0.113.10", 443, "tcp"))
                 self.assertEqual(lab.service("10.9.1.40", "api.nfl.com", "203.0.113.10", 443, "tcp"), "NFL")
                 self.assertFalse(lab.inferred("10.9.1.40", "api.nfl.com", "203.0.113.10", 443, "tcp"))
                 self.assertEqual(lab.service("10.9.1.40", "cdn.example.net", "203.0.113.20", 443, "tcp"), None)  # two services there
@@ -165,6 +186,7 @@ class TestSharedServer(unittest.TestCase):
             day3 = report.next_day(day2)
             s.write({(day1 + 3600, ip, "203.0.113.10", 443, "tcp", "api.nfl.com"): [mac, "sni", 0, 1, 2, 1, 1],
                      (day2 + 3600, ip, "203.0.113.10", 443, "tcp", ""): [mac, "", 0, 1, 900, 1, 0],
+                     (day2 + 7200, ip, "203.0.113.10", 443, "tcp", "www.example.org"): [mac, "sni", 0, 1, 50, 1, 1],
                      (day3 + 3600, ip, "203.0.113.10", 443, "tcp", "www.hulu.com"): [mac, "sni", 0, 1, 2, 1, 1],
                      (day3 + 7200, ip, "203.0.113.10", 443, "tcp", ""): [mac, "", 0, 1, 5, 1, 0],
                      (later + 3600, ip, "203.0.113.10", 443, "tcp", ""): [mac, "", 0, 1, 5, 1, 0]}, {}, {})
@@ -177,7 +199,7 @@ class TestSharedServer(unittest.TestCase):
             try:
                 services_of = lambda day: {r[0]: r[1] for r in db.execute(          # noqa: E731
                     "SELECT service, inferred FROM sites_1d WHERE day = ?", (day,))}
-                self.assertEqual(services_of(day2), {"NFL": 1})                     # (same server)
+                self.assertEqual(services_of(day2), {"NFL": 1, "": 0})              # a named site isn't carried
                 self.assertEqual(set(services_of(day3)), {"Hulu"})                  # its own day's name wins
                 self.assertEqual(set(services_of(later)), {""})                     # too long ago
                 stored = report.Labels.from_evidence(svc, db.execute(
