@@ -111,7 +111,7 @@ Loupe keys everything on the device's MAC address and works out what it is from 
 
 Each identification records the evidence it rests on, shown as a tooltip on the type.
 
-**MAC vendors** come from the IEEE list that OPNsense ships (`/usr/local/opnsense/contrib/ieee/oui.csv`, also behind the Manufacturer column of its ARP and NDP tables). OPNsense hasn't updated it since September 2025, so devices with newer MAC blocks, such as recent Apple hardware, show no vendor until a rule or Bonjour identifies them ([opnsense/core#11220](https://github.com/opnsense/core/pull/11220) refreshes it). To refresh your copy now, as root:
+**MAC vendors** come from the IEEE list that OPNsense ships (`/usr/local/opnsense/contrib/ieee/oui.csv`, also behind the Manufacturer column of its ARP and NDP tables), last refreshed in OPNsense 26.7.10. Devices with MAC blocks registered since then show no vendor until a rule or Bonjour identifies them. To refresh your copy, as root:
 
 ```sh
 curl -fsS -o /tmp/oui.csv https://standards-oui.ieee.org/oui/oui.csv && install -m 644 /tmp/oui.csv /usr/local/opnsense/contrib/ieee/oui.csv && configctl loupe restart
